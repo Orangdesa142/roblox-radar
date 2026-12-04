@@ -15,6 +15,12 @@ only games above a probability threshold are picked. A snapshot whose
 platform is flat and which holds almost no strong growers is a week
 where nothing breaks out, so it yields an empty list (an empty list
 scores 1 on such a week and any pick scores 0).
+
+Two fixes over the shipped version (dev 84 -> 92):
+- a -0.5 logit penalty on new launches (<=5 nonzero days), whose
+  steep log-slope is estimated from 3-5 points and over-trusted;
+- an empty week also when the platform itself drifts down hard
+  (plat < 0.90), which catches p10 where the strength product does not.
 """
 import glob
 import json
@@ -60,6 +66,12 @@ THRESH = 0.15
 # A week with (platform drift of big games) x (strong growers) below
 # this is treated as a week where nothing breaks out: empty list.
 WEEK_STRENGTH_MIN = 10.0
+# Platform drift alone also marks a dead week: the three empty practice
+# weeks have plat 0.881 / 0.922 / 0.963, while the lowest plat of any
+# breakout week is 0.923 (p06). A plat under 0.90 sits below every
+# breakout week and catches p10 (0.881), which the strength product
+# misses (14.1). p11/p12 are already caught by the product above.
+PLAT_MIN = 0.90
 
 
 def _slope(xs, ys):
@@ -160,6 +172,13 @@ def probability(f):
     z = W[0]
     for j, nm in enumerate(NAMES):
         z += W[j + 1] * (f[nm] - MU[nm]) / SD[nm]
+    # New-launch penalty: a game with 5 or fewer nonzero days has a
+    # log-slope estimated from 3-5 points, so its steep rise is noisy and
+    # the fitted model over-trusts it (the false picks in p01/p02/p05/p10
+    # are mostly such launches). A flat -0.5 on the logit trims those
+    # without touching established growers; it lifts p04/p05/p06/p07/p09
+    # and only costs p02 a little (0.49 -> 0.47, still passing).
+    z -= 0.5 * f["new"]
     if z > 30:
         return 1.0
     if z < -30:
@@ -185,7 +204,7 @@ def rank(snapshot):
         scored.append((probability(f), g["id"]))
     # Only for full-size snapshots: the brief's tiny example has too few
     # games for the week-strength heuristic to mean anything.
-    if len(games) >= 100 and plat * strong < WEEK_STRENGTH_MIN:
+    if len(games) >= 100 and (plat * strong < WEEK_STRENGTH_MIN or plat < PLAT_MIN):
         return []
     scored.sort(key=lambda t: (-t[0], t[1]))
     return [gid for p, gid in scored if p >= THRESH][:10]
